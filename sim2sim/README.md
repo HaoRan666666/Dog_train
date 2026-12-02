@@ -1,109 +1,88 @@
-# sim2sim 部署 + Foxglove 可视化
+# RP_wd Sim2Sim 与 Foxglove
 
-把 Isaac Lab 训练好的 RP_wd 策略部署到 MuJoCo 仿真，并通过 Foxglove 实时可视化状态。
+[English README](../README.md) · [中文 README](../README_CN.md) · [深度与导出接口](../docs/perception.md)
 
-## 目录结构
+用 MuJoCo 回放 Isaac Lab 训练的 RP_wd 策略。两个运行器都使用仓库内的 [RP_wd MJCF](../source/Dog/Dog/assets/RP_wd/mjcf/RP_wd.xml)，物理步长为 `0.0025 s`，每 8 个仿真步推理一次，名义控制频率为 50 Hz。
 
-| 文件 | 作用 |
-|------|------|
-| `lab2mujoco2.py` | 部署入口：加载策略、跑 MuJoCo 主循环、调用下面两个模块 |
-| `foxglove_bridge.py` | Foxglove 数据发布桥（可独立复用），把 MuJoCo 状态发布成 topic |
-| `gamepad_simple.py` | Linux 手柄输入（读 `/dev/input/jsX`），输出 SE(2) 速度指令 |
+## 依赖与策略格式
 
-依赖：`foxglove` Python SDK 已装在 conda 环境 **`mj`** 中（`env_isaaclab` 没有）。
+在能打开 MuJoCo viewer 的 Python 环境中准备 PyTorch、NumPy 和 MuJoCo。可选的 Foxglove 状态发布需要 `foxglove-sdk`。如需在深度台阶模式使用 `--debug-vis`，还需提供支持图形窗口的 OpenCV。
 
----
+| 入口 | 接收的文件 | 用途 |
+| --- | --- | --- |
+| [lab2mujoco2.py](lab2mujoco2.py) | `play.py` 导出的 TorchScript `policy.pt` | 普通 MLP 策略闭环回放 |
+| [lab2mujoco_stair.py](lab2mujoco_stair.py) | 原始深度台阶训练 `model_*.pt` | 重建固定台阶网络，使用 MuJoCo 射线深度闭环回放 |
+| [export_stair_onnx.py](export_stair_onnx.py) | 同一结构的台阶训练 `model_*.pt` | 独立导出 `depth_encoder.onnx` 和 `actor.onnx` |
+| [run_stair_onnx.py](run_stair_onnx.py) | 原始台阶训练 checkpoint 和上述两份 ONNX | 使用 ONNX Runtime 与 PyTorch 做数值对比 |
 
-## 运行
+### 深度相机原生扩展
+
+`lab2mujoco_stair.py` 需要 `raycaster_ext.RayCasterCamera`。本仓库包含 [Python 包装器](raycaster.py) 和 [pybind11 绑定](raycaster_ext/binding.cpp)，编译所需的 C++ 源码位于 [mujoco_ray_caster 的 raycaster_src](https://github.com/Albusgive/mujoco_ray_caster/tree/main/raycaster_src)。当前 [CMake 配置](raycaster_ext/CMakeLists.txt) 指定 **Python 3.12、pybind11 和 MuJoCo 3.5.0**，并硬编码作者机器上的 `RAYCASTER_SRC_DIR`。仓库未锁定上游射线投射源码的版本。普通 MLP 入口可使用独立的 MuJoCo 环境。
+
+在本机配置 `RAYCASTER_SRC_DIR` 指向包含 `RayCaster.cpp` 和 `RayCasterCamera.cpp` 的源码目录，然后在对应 Python 3.12 环境中执行以下命令。`MJ_PY_PKG_DIR` 应使用该解释器导入的 MuJoCo 包路径，令扩展与 Python 使用同一份 MuJoCo 动态库。
 
 ```bash
-# 键盘模式：零指令站立（机器人原地维持平衡）
-python lab2mujoco2.py --input keyboard
-
-# 手柄模式：左摇杆移动，右摇杆左右转向
-python lab2mujoco2.py --input gamepad
+cmake -S sim2sim/raycaster_ext -B /tmp/dogtrain-raycaster-build \
+  -DPython3_EXECUTABLE="$(command -v python)" \
+  -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" \
+  -DMJ_PY_PKG_DIR="$(python -c 'import mujoco; from pathlib import Path; print(Path(mujoco.__file__).parent)')"
+cmake --build /tmp/dogtrain-raycaster-build
+PYTHONPATH=sim2sim python -c 'from raycaster_ext import RayCasterCamera'
 ```
 
-### 命令行参数
+构建产物由 CMake 放在 `sim2sim/`。可单独使用 [台阶 ONNX 导出和对比工具](../docs/perception.md#无需启动-isaac-sim-的台阶导出与数值比较)，这两个工具只需要网络 checkpoint 和 Python 推理依赖。
 
-| 参数 | 默认值 | 说明 |
-|------|--------|------|
-| `--ckpt` | `/home/rp/model_server/rpwd_0816_platform/exported/policy.pt` | TorchScript 策略路径 |
-| `--input` | `keyboard` | `keyboard`（站立）或 `gamepad`（遥控） |
-| `--device` | `/dev/input/js0` | 手柄设备路径 |
-| `--vx` / `--vy` / `--wz` | `1.0` / `1.0` / `1.0` | 前进 / 横移 / 转向灵敏度 |
-| `--foxglove-host` | `0.0.0.0` | Foxglove WebSocket 监听地址（`0.0.0.0` = 局域网可连） |
-| `--foxglove-port` | `8765` | Foxglove WebSocket 端口 |
-| `--no-foxglove` | 关 | 关闭 Foxglove 数据发布 |
+## 运行策略
 
-### 手柄按键映射
+以下命令从仓库根目录执行。将示例路径替换为本机文件。默认 checkpoint 路径指向作者机器，MLP 入口始终要求平地策略加载成功。
 
-- **左摇杆前后** → 前进 / 后退
-- **左摇杆左右** → 横移
-- **右摇杆左右** → 转向（原地旋转）
+```bash
+python sim2sim/lab2mujoco2.py --ckpt /path/to/flat/exported/policy.pt \
+  --input keyboard --no-foxglove
 
-> 手柄轴映射已按 **8BitDo Ultimate 2C** 校准：该手柄用 `ABS_Z` 报右摇杆左右（js 轴 2）、
-> `ABS_RZ` 报右摇杆前后（js 轴 3），与 Xbox 360 的轴布局不同。
-> 若换其他手柄出现「转向变前后」的问题，改 `gamepad_simple.py` 里 `advance()` 的轴索引即可。
-
----
-
-## Foxglove 可视化
-
-`lab2mujoco2.py` 启动时会自动在 `0.0.0.0:8765` 起一个 WebSocket 服务器，每 50Hz 发布一次状态。
-
-### 发布的 topic
-
-| topic | schema | 内容 |
-|-------|--------|------|
-| `/tf` | `foxglove.FrameTransform` | 机身 + 4 足端位姿（3D 面板用） |
-| `/joint_states` | `foxglove.JointStates` | 16 关节数组（URDF/3D 用） |
-| `/joints/<NAME>` ×16 | `foxglove.JointState` | 每关节一个 topic，Plot 面板按名选择 |
-| `/imu/orientation` | `foxglove.Quaternion` | 姿态四元数（xyzw） |
-| `/imu/angular_velocity` | `foxglove.Vector3` | 角速度 |
-| `/imu/linear_acceleration` | `foxglove.Vector3` | 线加速度 |
-| `/imu/projected_gravity` | `foxglove.Vector3` | 投影重力（机体系单位向量） |
-| `/scene` | `foxglove.SceneUpdate` | 简易骨架（base 立方体 + 4 条腿折线） |
-
-16 个关节名：`LF/RF/LB/RB` × `ABAD/HIP/KENN/FOOT`（MuJoCo 原生顺序）。
-
-### 本机连接
-
-Foxglove Studio → **Open connection** → 类型选 **Foxglove WebSocket** → URL 填：
-
-```
-ws://127.0.0.1:8765
+python sim2sim/lab2mujoco_stair.py --ckpt /path/to/stair/model.pt \
+  --input keyboard --no-foxglove
 ```
 
-### 另一台电脑连接
+MLP 入口可选加载另外三份独立训练的策略，使用手柄 Y 键在已成功加载的策略之间循环切换。加载顺序为 flat → biped → platform → step，切换时清除历史观测和上一动作。
 
-另一台电脑不需要装 MuJoCo / conda / Python，只需装 Foxglove Studio（桌面版）。
+```bash
+python sim2sim/lab2mujoco2.py --ckpt /path/to/flat/exported/policy.pt \
+  --biped-ckpt /path/to/biped/exported/policy.pt \
+  --platform-ckpt /path/to/platform/exported/policy.pt \
+  --step-ckpt /path/to/blind-stair/exported/policy.pt \
+  --input gamepad --device /dev/input/js0
+```
 
-1. 下载桌面版：https://foxglove.dev/download
-2. 确认两台机器同一局域网，且能 `ping 10.43.16.55`（A 机 IP，若变了以实际为准）
-3. **Open connection** → **Foxglove WebSocket** → URL 填 `ws://10.43.16.55:8765`
-4. 点 **Open**
+| 参数 | 默认值或用途 |
+| --- | --- |
+| `--input keyboard` | 默认模式，保持零速度指令 |
+| `--input gamepad` / `--device` | 交互控制，Linux 手柄设备默认 `/dev/input/js0` |
+| `--vx` / `--vy` / `--wz` | 前进、横移、转向灵敏度，当前两个入口均默认为 `2.0` |
+| `--y-button` | 仅 MLP 入口，策略切换键的 Linux 按键索引，默认 `3` |
+| `--debug-vis` / `--ray-vis` / `--ray-vis-stride` | 仅深度入口，分别打开深度图窗口、绘制射线和设置射线绘制的采样步长，步长默认 `2` |
+| `--foxglove-host` / `--foxglove-port` | WebSocket 监听地址和端口，默认 `0.0.0.0` 和 `8765` |
+| `--no-foxglove` | 关闭状态发布 |
 
-> 网页版 https://studio.foxglove.dev 也能用，但它是 https 页面，浏览器会以「混合内容」为由
-> 拦截 `ws://` 明文连接，所以局域网明文 WebSocket 建议用桌面版。
+手柄左摇杆前后控制前进和后退，左右控制横移，右摇杆左右控制偏航。当前映射按 8BitDo Ultimate 2C 校准，右摇杆横轴为 `ABS_Z`（js 轴 2）。如其他手柄出现轴不匹配，检查 `--device` 及 [手柄映射](gamepad_simple.py) 中的 `advance()`。
 
-### 加面板看数据（Layout → Add panel）
+### 观测与动作对齐
 
-| 想看什么 | 面板 | 配置 |
-|---------|------|------|
-| 机器人姿态 / 骨架 / 足端 | **3D** | 选 `/scene`、`/tf`、`/joint_states` |
-| IMU 四元数 / 角速度 / 线加速度 / 投影重力 | **Plot** | 加 series，选 `/imu/*` 的 x/y/z/w 字段 |
-| 某个关节角度 | **Plot** | 直接选 `/joints/LF_HIP_JOINT` 的 `position` |
-| 任意 topic 原始报文 | **Raw Messages** | 选对应 topic |
+两个运行器将 MuJoCo 的按腿排列关节顺序映射至训练侧按关节类型排列的顺序。IMU 陀螺仪提供局部角速度，世界系单位重力经四元数旋转至机体系。腿部位置减去默认姿态，并与投影重力、速度指令、关节速度及上一动作一起按观测项拼接 3 帧历史，得到 159 维输入。动作按训练缩放还原为 12 个腿关节位置目标和 4 个轮关节速度目标。
 
-调好布局后 **Save layout**，下次打开自动复用。
+深度台阶入口以固定偏移从 37 帧缓存中采样 8 帧，并将深度截断和归一化，与 159 维标量历史一起送入策略。Isaac Lab 训练侧另有随机噪声和随机延迟。 [深度时序](../docs/perception.md) · [MuJoCo 深度包装器](raycaster.py)
 
----
+## Foxglove
 
-## 常见问题
+安装 `foxglove-sdk` 并启动运行器时去掉 `--no-foxglove`，桥接器会在每个控制步发布状态。本机在 Foxglove Desktop 中选择 **Open connection → Foxglove WebSocket**，连接 `ws://127.0.0.1:8765`。局域网访问时将地址换成运行 MuJoCo 的机器 IP，确认监听地址、端口和两台机器之间的连通性。浏览器中的 HTTPS 页面可能拦截明文 `ws://`，局域网明文连接可使用桌面版。 [Foxglove 下载](https://foxglove.dev/download) · [桥接器实现](foxglove_bridge.py)
 
-- **另一台电脑连不上**：确认 A 机服务器在跑、`--foxglove-host` 是 `0.0.0.0`；B 机 `ping 10.43.16.55`。
-- **连上了没数据**：A 机 MuJoCo 主循环在跑才有数据（`publish()` 每 50Hz 调一次），暂停/关掉仿真就没数据了。
-- **端口被占用**：启动时会打印 `[Foxglove] 启动失败 (端口被占用?)`，换 `--foxglove-port` 或在 B 机填对应端口。
-- **IP 变了**：A 机 DHCP 分配 IP 重启后可能变化，B 机 URL 要跟着改，或给 A 机设静态 IP。
-- **手柄转向变前后**：轴映射问题，见上文「手柄按键映射」。
+| Topic | Schema | 查看内容 |
+| --- | --- | --- |
+| `/tf` | `foxglove.FrameTransform` | 机身和 4 个轮足端位姿 |
+| `/joint_states` | `foxglove.JointStates` | 16 关节状态数组 |
+| `/joints/<NAME>` | `foxglove.JointState` | 单关节状态，例如 `/joints/LF_HIP_JOINT` 的 `position` |
+| `/imu/orientation` | `foxglove.Quaternion` | 姿态四元数，顺序为 xyzw |
+| `/imu/angular_velocity`、`/imu/linear_acceleration`、`/imu/projected_gravity` | `foxglove.Vector3` | 角速度、线加速度和机体系投影重力 |
+| `/scene`、`/contacts` | `foxglove.SceneUpdate` | 简化机器人骨架及接触点 |
+
+在 3D 面板选用 `/scene`、`/tf` 或 `/contacts`，在 Plot 面板绘制关节与 IMU 字段。Raw Messages 可检查具体报文。连接后没有数据时，确认 MuJoCo 主循环仍在运行。端口被占用时用 `--foxglove-port` 切换并更新客户端地址。 [其他已知问题](../docs/troubleshooting.md)
