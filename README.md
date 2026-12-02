@@ -40,7 +40,13 @@ The platform task uses the difference between the 95th and 5th percentiles of lo
 
 ### Foxglove Visualization
 
-During MuJoCo replay, the Foxglove bridge streams robot poses, joint states, IMU signals and contact points. Foxglove Desktop can display the robot and its contacts in 3D while plotting joint and IMU signals. [Connection and topic guide](sim2sim/README.md#foxglove)
+The Foxglove bridge streams robot poses, joint states, IMU signals and contact points during MuJoCo replay.
+
+1. Install `foxglove-sdk` in the MuJoCo Python environment and run the replay command with `--no-foxglove` removed.
+2. In Foxglove Desktop, select **Open connection → Foxglove WebSocket** and connect to `ws://127.0.0.1:8765`.
+3. Add a **3D** panel for `/scene` and `/contacts`. Add a **Plot** panel for fields such as `/joints/LF_HIP_JOINT.position` or `/imu/angular_velocity.z`.
+
+[Launch command and topic list](sim2sim/README.md#foxglove)
 
 ## Supported Tasks
 

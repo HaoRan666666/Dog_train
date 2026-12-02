@@ -74,7 +74,15 @@ python sim2sim/lab2mujoco2.py --ckpt /path/to/flat/exported/policy.pt \
 
 ## Foxglove
 
-安装 `foxglove-sdk` 并启动运行器时去掉 `--no-foxglove`，桥接器会在每个控制步发布状态。本机在 Foxglove Desktop 中选择 **Open connection → Foxglove WebSocket**，连接 `ws://127.0.0.1:8765`。局域网访问时将地址换成运行 MuJoCo 的机器 IP，确认监听地址、端口和两台机器之间的连通性。浏览器中的 HTTPS 页面可能拦截明文 `ws://`，局域网明文连接可使用桌面版。 [Foxglove 下载](https://foxglove.dev/download) · [桥接器实现](foxglove_bridge.py)
+从仓库根目录启动本机回放，将 checkpoint 路径替换为已导出的 TorchScript 策略路径。桥接器会在每个控制步发布状态。
+
+```bash
+python -m pip install foxglove-sdk
+python sim2sim/lab2mujoco2.py --ckpt /path/to/flat/exported/policy.pt \
+  --input keyboard --foxglove-host 127.0.0.1 --foxglove-port 8765
+```
+
+在 Foxglove Desktop 中选择 **Open connection → Foxglove WebSocket**，连接 `ws://127.0.0.1:8765`。局域网访问时用 `--foxglove-host 0.0.0.0` 启动，并在客户端将连接地址换成运行 MuJoCo 的机器 IP。浏览器中的 HTTPS 页面可能拦截明文 `ws://`，局域网明文连接可使用桌面版。 [Foxglove 下载](https://foxglove.dev/download) · [桥接器实现](foxglove_bridge.py)
 
 | Topic | Schema | 查看内容 |
 | --- | --- | --- |

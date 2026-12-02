@@ -40,7 +40,13 @@ Dog_train 基于 Isaac Sim 上的 Isaac Lab 和 RSL-RL PPO，并行训练 RP_wd 
 
 ### Foxglove 状态可视化
 
-MuJoCo 回放时，Foxglove 桥接器实时发布机器人位姿、关节状态、IMU 信号和接触点。可在 Foxglove Desktop 的 3D 面板查看机器人和接触点，在 Plot 面板同时查看关节与 IMU 曲线。 [连接方式与话题列表](sim2sim/README.md#foxglove)
+MuJoCo 回放时，Foxglove 桥接器实时发布机器人位姿、关节状态、IMU 信号和接触点。
+
+1. 在 MuJoCo 的 Python 环境安装 `foxglove-sdk`，运行回放命令时去掉 `--no-foxglove`。
+2. 在 Foxglove Desktop 中选择 **Open connection → Foxglove WebSocket**，连接 `ws://127.0.0.1:8765`。
+3. 在 **3D** 面板选择 `/scene` 和 `/contacts`，在 **Plot** 面板添加 `/joints/LF_HIP_JOINT.position` 或 `/imu/angular_velocity.z` 等字段。
+
+[启动命令与话题列表](sim2sim/README.md#foxglove)
 
 ## 支持的任务
 
